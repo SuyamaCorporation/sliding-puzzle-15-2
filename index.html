@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>15 パズル スライディング</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .tile{width:72px;height:72px;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:bold;background:#f59e0b;color:#1e293b;border:2px solid #92400e;border-radius:8px;cursor:pointer;user-select:none;transition:transform 0.1s;}
+  .tile:hover{transform:scale(1.04);}
+  .tile.empty{background:#1e293b;border:2px dashed #475569;cursor:default;}
+  .tile.correct{background:#10b981;color:#fff;}
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;width:328px;padding:6px;background:#0f172a;border-radius:10px;}
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<div class="max-w-5xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">15 パズル スライディング</h1>
+    <p class="text-sm text-slate-400">4x4 の数字 1-15 を順に揃える古典スライドパズル。難易度 3 段 + ヒント機能 + 記録 30 戦。</p>
+  </header>
+
+  <section class="mb-4 flex flex-wrap gap-2 items-center">
+    <label class="text-sm">難易度:</label>
+    <button data-diff="easy" class="diff-btn px-3 py-1 bg-blue-600 hover:bg-blue-500 rounded text-sm">簡単 (10手)</button>
+    <button data-diff="normal" class="diff-btn px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-sm">普通 (50手)</button>
+    <button data-diff="hard" class="diff-btn px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-sm">難 (ランダム配置)</button>
+    <button id="newGame" class="ml-4 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 rounded text-sm">新規ゲーム</button>
+    <button id="hint" class="px-3 py-1 bg-purple-600 hover:bg-purple-500 rounded text-sm">ヒント</button>
+  </section>
+
+  <section class="mb-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+    <div class="bg-slate-800 p-3 rounded">経過: <span id="timer" class="text-green-400 font-bold">0</span> 秒</div>
+    <div class="bg-slate-800 p-3 rounded">手数: <span id="moves" class="text-yellow-400 font-bold">0</span></div>
+    <div class="bg-slate-800 p-3 rounded">残ピース: <span id="remain" class="text-orange-400 font-bold">15</span></div>
+    <div class="bg-slate-800 p-3 rounded">状態: <span id="status" class="font-bold">READY</span></div>
+  </section>
+
+  <section class="mb-4 flex flex-col md:flex-row gap-6">
+    <div id="board" class="grid4"></div>
+    <div class="bg-slate-800 p-4 rounded flex-1">
+      <h2 class="font-bold mb-2">ヒント表示</h2>
+      <p id="hintText" class="text-sm text-slate-300">「ヒント」ボタンで残手数の推定を表示します。</p>
+      <h2 class="font-bold mt-4 mb-2">操作</h2>
+      <ul class="text-xs text-slate-400 space-y-1">
+        <li>・空マスに隣接するタイルをクリックでスライド</li>
+        <li>・キーボード矢印キーでも操作可（空マスを上下左右に動かす）</li>
+        <li>・正位置のタイルは緑色に変化</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="bg-slate-800 p-4 rounded">
+    <h2 class="font-bold mb-2">記録（直近 30 戦）</h2>
+    <div class="text-xs text-slate-400 mb-2">クリア率 <span id="clearRate">0</span>% / 全 <span id="totalGames">0</span> 戦 / 最短手数 <span id="minMoves">-</span></div>
+    <ol id="history" class="text-sm space-y-1 max-h-64 overflow-auto"></ol>
+    <button id="clearHist" class="mt-2 text-xs text-red-400 hover:text-red-300">記録削除</button>
+  </section>
+
+  <footer class="mt-6 text-xs text-slate-500">
+    自前実装・Tailwind CDN のみ・localStorage 永続化・外部送信ゼロ
+  </footer>
+</div>
+
+<script>
+const PREFIX = 'app580_slide15_';
+let state = {
+  tiles: [], // length 16, value 0-15 where 0 = empty
+  emptyIdx: 15,
+  moves: 0,
+  startTs: 0,
+  timerId: null,
+  finished: false,
+  diff: 'easy',
+};
+
+function $(id){return document.getElementById(id);}
+
+function newGame(){
+  if(state.timerId){clearInterval(state.timerId);state.timerId=null;}
+  state.tiles = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0];
+  state.emptyIdx = 15;
+  state.moves = 0;
+  state.startTs = 0;
+  state.finished = false;
+  if(state.diff==='easy') shuffleByMoves(10);
+  else if(state.diff==='normal') shuffleByMoves(50);
+  else shuffleRandom();
+  $('status').textContent='READY';
+  $('status').className='font-bold text-blue-300';
+  $('moves').textContent=0;
+  $('timer').textContent=0;
+  $('hintText').textContent='「ヒント」ボタンで残手数の推定を表示します。';
+  render();
+}
+
+function shuffleByMoves(n){
+  let prev=-1;
+  for(let i=0;i<n;i++){
+    const valid = neighborsOf(state.emptyIdx).filter(x=>x!==prev);
+    const pick = valid[Math.floor(Math.random()*valid.length)];
+    prev = state.emptyIdx;
+    swap(state.emptyIdx, pick);
+    state.emptyIdx = pick;
+  }
+}
+
+function shuffleRandom(){
+  // Fisher-Yates then ensure solvable
+  do{
+    state.tiles = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0];
+    for(let i=state.tiles.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [state.tiles[i],state.tiles[j]]=[state.tiles[j],state.tiles[i]];
+    }
+    state.emptyIdx = state.tiles.indexOf(0);
+  }while(!isSolvable());
+}
+
+function isSolvable(){
+  // 4x4 puzzle: solvable if (inversions + row of blank from bottom) is even
+  let inv=0;
+  const arr = state.tiles.filter(x=>x!==0);
+  for(let i=0;i<arr.length;i++)for(let j=i+1;j<arr.length;j++){
+    if(arr[i]>arr[j]) inv++;
+  }
+  const blankRowFromTop = Math.floor(state.emptyIdx/4);
+  const blankRowFromBottom = 4 - blankRowFromTop;
+  return (inv + blankRowFromBottom) % 2 === 0;
+}
+
+function neighborsOf(i){
+  const r = Math.floor(i/4), c = i%4;
+  const arr=[];
+  if(r>0) arr.push(i-4);
+  if(r<3) arr.push(i+4);
+  if(c>0) arr.push(i-1);
+  if(c<3) arr.push(i+1);
+  return arr;
+}
+
+function swap(a,b){
+  [state.tiles[a],state.tiles[b]] = [state.tiles[b],state.tiles[a]];
+}
+
+function startTimer(){
+  state.startTs = Date.now();
+  state.timerId = setInterval(()=>{
+    $('timer').textContent = Math.floor((Date.now()-state.startTs)/1000);
+  },200);
+}
+
+function tryMove(i){
+  if(state.finished) return;
+  if(!neighborsOf(state.emptyIdx).includes(i)) return;
+  if(state.startTs===0){
+    startTimer();
+    $('status').textContent='PLAY';
+    $('status').className='font-bold text-green-400';
+  }
+  swap(state.emptyIdx, i);
+  state.emptyIdx = i;
+  state.moves++;
+  $('moves').textContent = state.moves;
+  if(isSolved()){
+    state.finished = true;
+    if(state.timerId){clearInterval(state.timerId);state.timerId=null;}
+    $('status').textContent='SOLVED!';
+    $('status').className='font-bold text-emerald-400';
+    record(true);
+  }
+  render();
+}
+
+function isSolved(){
+  for(let i=0;i<15;i++) if(state.tiles[i]!==i+1) return false;
+  return state.tiles[15]===0;
+}
+
+function record(won){
+  const sec = Math.floor((Date.now()-state.startTs)/1000);
+  const hist = loadHistory();
+  hist.unshift({diff:state.diff, won, moves:state.moves, time:sec, ts:Date.now()});
+  while(hist.length>30) hist.pop();
+  localStorage.setItem(PREFIX+'history', JSON.stringify(hist));
+  renderHistory();
+}
+
+function loadHistory(){
+  try{return JSON.parse(localStorage.getItem(PREFIX+'history')||'[]');}catch(e){return [];}
+}
+
+function renderHistory(){
+  const hist = loadHistory();
+  const ul = $('history');
+  ul.innerHTML='';
+  let wins=0, minMoves=Infinity;
+  hist.forEach(h=>{ if(h.won){wins++; if(h.moves<minMoves) minMoves=h.moves;} });
+  $('totalGames').textContent = hist.length;
+  $('clearRate').textContent = hist.length?Math.round(100*wins/hist.length):0;
+  $('minMoves').textContent = minMoves===Infinity?'-':minMoves;
+  hist.forEach(h=>{
+    const li=document.createElement('li');
+    li.className='flex justify-between border-b border-slate-700 pb-1';
+    const d=new Date(h.ts);
+    const ts = `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    li.innerHTML = `<span class="${h.won?'text-emerald-400':'text-orange-400'}">${h.diff} ${h.won?'CLEAR':'-'}</span><span class="text-slate-400">${h.moves}手 / ${h.time}s ${ts}</span>`;
+    ul.appendChild(li);
+  });
+}
+
+function render(){
+  const board = $('board');
+  board.innerHTML='';
+  let correctCount=0;
+  state.tiles.forEach((v,i)=>{
+    const div = document.createElement('div');
+    div.className='tile';
+    if(v===0){div.classList.add('empty');}
+    else{
+      div.textContent = v;
+      if(v===i+1){ div.classList.add('correct'); correctCount++; }
+      div.addEventListener('click',()=>tryMove(i));
+    }
+    board.appendChild(div);
+  });
+  $('remain').textContent = 15-correctCount;
+}
+
+document.querySelectorAll('.diff-btn').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    state.diff = btn.dataset.diff;
+    document.querySelectorAll('.diff-btn').forEach(b=>{
+      b.classList.remove('bg-blue-600');
+      b.classList.add('bg-slate-700');
+    });
+    btn.classList.remove('bg-slate-700');
+    btn.classList.add('bg-blue-600');
+    newGame();
+  });
+});
+
+$('newGame').addEventListener('click',newGame);
+
+$('hint').addEventListener('click',()=>{
+  // simple heuristic: sum of Manhattan distances of each tile from goal
+  let dist=0;
+  state.tiles.forEach((v,i)=>{
+    if(v===0) return;
+    const goal = v-1;
+    const gr = Math.floor(goal/4), gc = goal%4;
+    const cr = Math.floor(i/4), cc = i%4;
+    dist += Math.abs(gr-cr) + Math.abs(gc-cc);
+  });
+  const est = Math.max(dist, dist + Math.floor(dist*0.2));
+  $('hintText').textContent = `推定残手数: 約 ${est} 手 (マンハッタン距離合計=${dist})`;
+});
+
+$('clearHist').addEventListener('click',()=>{
+  if(!confirm('記録を削除しますか?')) return;
+  localStorage.removeItem(PREFIX+'history');
+  renderHistory();
+});
+
+window.addEventListener('keydown',e=>{
+  // arrow moves empty in direction → so tile in opposite slot slides
+  const i = state.emptyIdx;
+  const r = Math.floor(i/4), c = i%4;
+  let target=null;
+  if(e.key==='ArrowUp' && r<3) target = i+4;
+  else if(e.key==='ArrowDown' && r>0) target = i-4;
+  else if(e.key==='ArrowLeft' && c<3) target = i+1;
+  else if(e.key==='ArrowRight' && c>0) target = i-1;
+  if(target!==null){ e.preventDefault(); tryMove(target); }
+});
+
+newGame();
+renderHistory();
+</script>
+</body>
+</html>
